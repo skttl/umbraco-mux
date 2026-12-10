@@ -1,6 +1,6 @@
 # Umbraco 19 RC
 
-`main` targets Umbraco 19.0.0-rc1. `v18/main` preserves the Umbraco 18 version at commit `d9953e4`.
+`main` targets Umbraco 19.0.0. `v18/main` preserves the Umbraco 18 version at commit `d9953e4`.
 
 Build requirements:
 
@@ -15,7 +15,7 @@ npm ci
 npm run build
 cd ../../..
 dotnet build src/uMux.sln --configuration Release
-dotnet pack src/uMux/uMux.csproj --configuration Release --output .artifacts/packages /p:PackageVersion=19.0.0-rc1
+dotnet pack src/uMux/uMux.csproj --configuration Release --output .artifacts/packages /p:PackageVersion=19.0.0
 ```
 
 The client now authenticates with the backoffice cookie. It no longer reads an access token from the auth context. The OpenAPI generator uses `/umbraco/openapi/umux.json`.
