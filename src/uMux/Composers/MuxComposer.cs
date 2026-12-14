@@ -23,6 +23,9 @@ public class MuxComposer : IComposer
 
         options.ValidateDataAnnotations();
 
+        builder.Services.AddHttpClient();
+        builder.Services.AddTransient<SyncStore>();
+        builder.Services.AddHostedService<SyncWorker>();
         builder.Services.AddScoped<IMuxService, MuxService>();
 
         builder.AddBackOfficeOpenApiDocument(

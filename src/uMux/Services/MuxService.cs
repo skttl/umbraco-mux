@@ -8,7 +8,7 @@ namespace uMux.Services;
 
 public class MuxService : IMuxService
 {
-    private MuxSettings _settings;
+    private readonly MuxSettings _settings;
     private readonly AssetsApi _assetsApi;
     private readonly DirectUploadsApi _directUploadsApi;
     private readonly IHttpClientFactory _httpClientFactory;
@@ -16,7 +16,6 @@ public class MuxService : IMuxService
     public MuxService(IOptionsMonitor<MuxSettings> options, IHttpClientFactory httpClientFactory)
     {
         _settings = options.CurrentValue;
-        options.OnChange(settings => _settings = settings);
 
         var config = GetConfiguration();
         _assetsApi = new AssetsApi(config);
@@ -54,6 +53,14 @@ public class MuxService : IMuxService
         CancellationToken cancellationToken = default
     )
     {
+        using var stream = new MemoryStream(bytes, writable: false);
+        var asset = await Upload(stream, bytes.Length, title, creatorId, externalId, cancellationToken);
+        return await GetAsset(asset.Data.Id, cancellationToken);
+    }
+
+    internal async Task<AssetResponse> Upload(Stream stream, long length, string? title, string? creatorId,
+        string? externalId, CancellationToken cancellationToken)
+    {
         var createRequest = new CreateUploadRequest
         {
             Test = _settings.TestModeEnabled,
@@ -71,20 +78,24 @@ public class MuxService : IMuxService
             ),
         };
 
-        var response = await _directUploadsApi.CreateDirectUploadAsync(createRequest);
+        var response = await _directUploadsApi.CreateDirectUploadAsync(createRequest, cancellationToken);
 
         // put request to url with content type application/octet-stream
         using var client = _httpClientFactory.CreateClient(nameof(MuxService));
-        var content = new ByteArrayContent(bytes);
+        client.Timeout = TimeSpan.FromMinutes(30);
+        using var content = new StreamContent(stream);
+        content.Headers.ContentLength = length;
         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        var response2 = await client.PutAsync(response.Data.Url, content, cancellationToken);
-
-        var upload = await _directUploadsApi.GetDirectUploadAsync(
-            response.Data.Id,
-            cancellationToken
-        );
-
-        return await GetAsset(upload.Data.AssetId, cancellationToken);
+        using var put = await client.PutAsync(response.Data.Url, content, cancellationToken);
+        put.EnsureSuccessStatusCode();
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var upload = await _directUploadsApi.GetDirectUploadAsync(response.Data.Id, cancellationToken);
+            if (!string.IsNullOrEmpty(upload.Data.AssetId))
+                return new AssetResponse(new Asset(id: upload.Data.AssetId));
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+        }
+        throw new TimeoutException("Mux did not assign an asset ID in time.");
     }
 
     public async Task<AssetResponse> CopyAsset(
@@ -114,6 +125,13 @@ public class MuxService : IMuxService
         };
 
         return await _assetsApi.CreateAssetAsync(createRequest, cancellationToken);
+    }
+
+    internal async Task DeleteAsync(string id, CancellationToken token)
+    {
+        try { await _assetsApi.DeleteAssetAsync(id, token); }
+        catch (Mux.Csharp.Sdk.Client.ApiException ex) when (ex.ErrorCode == 404) { }
+        await AssetStatuses.Invalidate(id);
     }
 
     public void DeleteAsset(string assetId)

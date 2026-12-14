@@ -11,6 +11,20 @@ namespace uMux.NotificationHandlers;
 
 public abstract class NotificationHandlerBase
 {
+    protected SyncStore? Store { get; init; }
+    private readonly Dictionary<Guid, string?> _aliases = [];
+
+    protected async Task ProcessBatch(IEnumerable<IContentBase> nodes,
+        Func<IContentBase, Task<bool>> process, CancellationToken token)
+    {
+        _aliases.Clear();
+        foreach (var node in nodes)
+        {
+            token.ThrowIfCancellationRequested();
+            await process(node);
+        }
+    }
+
     private readonly ILogger<NotificationHandlerBase> _logger;
     private readonly IDataTypeService _dataTypeService;
     private readonly IMuxService _muxService;
@@ -61,7 +75,7 @@ public abstract class NotificationHandlerBase
     }
 
     /// <summary>
-    /// Syncs the upload files to mux if the content has any Mux sync properties
+    /// Syncs upload files to Mux when the content has uMux sync properties.
     /// </summary>
     /// <param name="node"></param>
     /// <returns>boolean indicating if any changes were made</returns>
@@ -75,23 +89,15 @@ public abstract class NotificationHandlerBase
 
         foreach (var muxSyncProperty in muxSyncProperties)
         {
-            var dataType = await _dataTypeService.GetAsync(
-                muxSyncProperty.PropertyType.DataTypeKey
-            );
-
-            if (
-                dataType is null
-                || dataType.ConfigurationData.TryGetValue(
-                    Constants.UploadPropertyAlias,
-                    out var value
-                )
-                    is false
-                || value is not string uploadPropertyAlias
-                || string.IsNullOrWhiteSpace(uploadPropertyAlias)
-            )
+            var key = muxSyncProperty.PropertyType.DataTypeKey;
+            if (!_aliases.TryGetValue(key, out var uploadPropertyAlias))
             {
-                continue;
+                var dataType = await _dataTypeService.GetAsync(key);
+                uploadPropertyAlias = dataType?.ConfigurationData.TryGetValue(Constants.UploadPropertyAlias, out var alias) == true
+                    ? alias as string : null;
+                _aliases[key] = uploadPropertyAlias;
             }
+            if (string.IsNullOrWhiteSpace(uploadPropertyAlias)) continue;
 
             var existingStringValue = node.GetValue<string>(muxSyncProperty.Alias);
 
@@ -101,59 +107,41 @@ public abstract class NotificationHandlerBase
                     ? JsonSerializer.Deserialize<MuxValue>(existingStringValue)
                     : null;
 
-            var canContinue =
-                node.IsPropertyDirty(uploadPropertyAlias)
-                || existingValue?.Src != node.GetValue<string>(uploadPropertyAlias);
-
-            if (canContinue == false)
-            {
+            var src = node.GetValue<string>(uploadPropertyAlias);
+            if (!node.IsPropertyDirty(uploadPropertyAlias) && existingValue?.Src == src
+                && !(existingValue?.JobId is Guid job && Store?.Result(job)?.Failed == true))
                 continue;
-            }
 
-            if (string.IsNullOrWhiteSpace(existingValue?.MuxAssetId) is false)
+            MuxValue? next = null;
+            if (Store != null)
             {
-                _muxService.DeleteAsset(existingValue.MuxAssetId);
-                node.SetValue(muxSyncProperty.Alias, null);
-                isUpdated = true;
+                next = Store.Schedule(node, muxSyncProperty.Alias, uploadPropertyAlias, src, existingValue);
             }
-
-            using (MemoryStream ms = new MemoryStream())
+            else
             {
-                var fileStream = _mediaFileManager.GetFile(node, out var _, uploadPropertyAlias);
-                fileStream.CopyTo(ms);
-                var byteArray = ms.ToArray();
-
-                if (byteArray is not null && byteArray.Length > 0)
+                // Preserve direct invocation through the original handler constructors.
+                if (!string.IsNullOrWhiteSpace(src))
                 {
-                    var asset = await _muxService.CreateAsset(
-                        byteArray,
-                        node.Name,
-                        node.CreatorId.ToString(),
-                        node.GetUdi().ToString().EnsureEndsWith($"/{uploadPropertyAlias}")
-                    );
-
-                    node.SetValue(
-                        muxSyncProperty.Alias,
-                        JsonSerializer.Serialize(
-                            new MuxValue()
-                            {
-                                MuxAssetId = asset?.Data.Id,
-                                PlaybackId = asset?.Data.PlaybackIds.FirstOrDefault()?.Id,
-                                Src = node.GetValue<string>(uploadPropertyAlias),
-                            }
-                        )
-                    );
-
-                    isUpdated = true;
+                    var (asset, hash) = await SyncWorker.Upload(_mediaFileManager, _muxService, node,
+                        uploadPropertyAlias, existingValue ?? new MuxValue(), default);
+                    if (asset == null) continue;
+                    if (asset.Data.PlaybackIds?.FirstOrDefault()?.Id == null)
+                        asset = await _muxService.GetAsset(asset.Data.Id!) ?? throw new InvalidOperationException();
+                    next = new MuxValue { Src = src, MuxAssetId = asset.Data.Id,
+                        PlaybackId = asset.Data.PlaybackIds?.FirstOrDefault()?.Id, Sha256 = hash };
                 }
+                if (!string.IsNullOrWhiteSpace(existingValue?.MuxAssetId))
+                    _muxService.DeleteAsset(existingValue.MuxAssetId);
             }
+            node.SetValue(muxSyncProperty.Alias, next == null ? null : JsonSerializer.Serialize(next));
+            isUpdated = true;
         }
 
         return isUpdated;
     }
 
     /// <summary>
-    /// Deletes the files from Mux if the content has any Mux sync properties
+    /// Deletes the files from Mux if the content has any uMux sync properties.
     /// </summary>
     /// <param name="node"></param>
     /// <returns>boolean indicating if any changes were made</returns>
@@ -167,10 +155,6 @@ public abstract class NotificationHandlerBase
 
         foreach (var muxSyncProperty in muxSyncProperties)
         {
-            var dataType = await _dataTypeService.GetAsync(
-                muxSyncProperty.PropertyType.DataTypeKey
-            );
-
             var existingStringValue = node.GetValue<string>(muxSyncProperty.Alias);
 
             var existingValue =
@@ -179,12 +163,13 @@ public abstract class NotificationHandlerBase
                     ? JsonSerializer.Deserialize<MuxValue>(existingStringValue)
                     : null;
 
-            if (existingValue is null || existingValue.MuxAssetId.IsNullOrWhiteSpace())
+            if (existingValue is null || (existingValue.JobId == null && existingValue.MuxAssetId.IsNullOrWhiteSpace()))
             {
                 continue;
             }
 
-            _muxService.DeleteAsset(existingValue.MuxAssetId);
+            if (Store != null) Store.Schedule(node, muxSyncProperty.Alias, "", null, existingValue);
+            else if (existingValue.MuxAssetId != null) _muxService.DeleteAsset(existingValue.MuxAssetId);
             node.SetValue(muxSyncProperty.Alias, null);
             isUpdated = true;
         }
