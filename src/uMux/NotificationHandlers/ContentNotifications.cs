@@ -17,6 +17,16 @@ public class ContentNotifications
 {
     private readonly IContentService _contentService;
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public ContentNotifications(
+        ILogger<ContentNotifications> logger,
+        IContentService contentService,
+        IDataTypeService dataTypeService,
+        IMuxService muxService,
+        MediaFileManager mediaFileManager,
+        SyncStore store
+    ) : this(logger, contentService, dataTypeService, muxService, mediaFileManager) => Store = store;
+
     public ContentNotifications(
         ILogger<ContentNotifications> logger,
         IContentService contentService,
@@ -35,12 +45,12 @@ public class ContentNotifications
     public async Task HandleAsync(
         ContentDeletedBlueprintNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.DeletedBlueprints.Select(TryDeleteSyncedUploadFilesFromMux));
+    ) => await ProcessBatch(notification.DeletedBlueprints, TryDeleteSyncedUploadFilesFromMux, cancellationToken);
 
     public async Task HandleAsync(
         ContentDeletedNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.DeletedEntities.Select(TryDeleteSyncedUploadFilesFromMux));
+    ) => await ProcessBatch(notification.DeletedEntities, TryDeleteSyncedUploadFilesFromMux, cancellationToken);
 
     public void Handle(ContentSavedBlueprintNotification notification)
     {
@@ -56,5 +66,5 @@ public class ContentNotifications
     public async Task HandleAsync(
         ContentSavingNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.SavedEntities.Select(TrySyncUploadFilesToMux));
+    ) => await ProcessBatch(notification.SavedEntities, TrySyncUploadFilesToMux, cancellationToken);
 }

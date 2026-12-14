@@ -13,6 +13,15 @@ public class MemberNotifications
         INotificationAsyncHandler<MemberDeletedNotification>,
         INotificationAsyncHandler<MemberSavingNotification>
 {
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public MemberNotifications(
+        ILogger<MemberNotifications> logger,
+        IDataTypeService dataTypeService,
+        IMuxService muxService,
+        MediaFileManager mediaFileManager,
+        SyncStore store
+    ) : this(logger, dataTypeService, muxService, mediaFileManager) => Store = store;
+
     public MemberNotifications(
         ILogger<MemberNotifications> logger,
         IDataTypeService dataTypeService,
@@ -24,10 +33,10 @@ public class MemberNotifications
     public Task HandleAsync(
         MemberDeletedNotification notification,
         CancellationToken cancellationToken
-    ) => Task.WhenAll(notification.DeletedEntities.Select(TryDeleteSyncedUploadFilesFromMux));
+    ) => ProcessBatch(notification.DeletedEntities, TryDeleteSyncedUploadFilesFromMux, cancellationToken);
 
     public async Task HandleAsync(
         MemberSavingNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.SavedEntities.Select(TrySyncUploadFilesToMux));
+    ) => await ProcessBatch(notification.SavedEntities, TrySyncUploadFilesToMux, cancellationToken);
 }

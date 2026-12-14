@@ -12,6 +12,15 @@ public class MediaNotifications
         INotificationAsyncHandler<MediaSavingNotification>,
         INotificationAsyncHandler<MediaDeletedNotification>
 {
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public MediaNotifications(
+        ILogger<MediaNotifications> logger,
+        IDataTypeService dataTypeService,
+        IMuxService muxService,
+        MediaFileManager mediaFileManager,
+        SyncStore store
+    ) : this(logger, dataTypeService, muxService, mediaFileManager) => Store = store;
+
     public MediaNotifications(
         ILogger<MediaNotifications> logger,
         IDataTypeService dataTypeService,
@@ -23,10 +32,10 @@ public class MediaNotifications
     public async Task HandleAsync(
         MediaSavingNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.SavedEntities.Select(TrySyncUploadFilesToMux));
+    ) => await ProcessBatch(notification.SavedEntities, TrySyncUploadFilesToMux, cancellationToken);
 
     public async Task HandleAsync(
         MediaDeletedNotification notification,
         CancellationToken cancellationToken
-    ) => await Task.WhenAll(notification.DeletedEntities.Select(TryDeleteSyncedUploadFilesFromMux));
+    ) => await ProcessBatch(notification.DeletedEntities, TryDeleteSyncedUploadFilesFromMux, cancellationToken);
 }

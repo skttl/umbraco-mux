@@ -7,6 +7,14 @@
 Automatically sync local video assets from Umbraco to Mux.
 
 
+## Background uploads
+
+Saving an item queues the transfer. The built-in uploader streams one video at a time per application instance. Jobs and processing checkpoints are stored in Umbraco's key-value store. Workers need access to the same media storage as the backoffice.
+
+**Upgrade note**  Video IDs and playback data can be absent or refer to the previous video immediately after a save. Handle missing playback data in templates and integrations. Once the provider reports the video ready, the worker saves the result automatically. This can create a new draft and trigger save notifications. The worker never publishes content. A published pending value resolves through the property value converter.
+
+The editor pauses status checks in hidden tabs and stops automatic polling after 15 minutes. Click the status to refresh. Processing continues on the server. After a failed job, check the provider configuration and save the item again to retry.
+
 ## Quick Start
 
 1. Ensure you have an Umbraco v17+ site and a Mux account.
